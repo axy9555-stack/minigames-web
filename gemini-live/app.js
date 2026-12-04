@@ -193,7 +193,7 @@ function setStatus(text) {
 }
 
 /* ---------- 诊断 ---------- */
-let sentChunks = 0, recvMsgs = 0, recvAudio = 0, setupOk = false, micLevel = 0;
+let sentChunks = 0, recvMsgs = 0, recvAudio = 0, setupOk = false, micLevel = 0, setupTimer = null;
 function updateDiag() {
   if (!els.diag) return;
   els.diag.textContent =
@@ -369,6 +369,13 @@ function connectWs(key) {
   ws = new WebSocket(WS_URL + "?key=" + encodeURIComponent(key));
   ws.onopen = async () => {
     ws.send(JSON.stringify(setupMessage()));
+    // 10 秒收不到 setupComplete 就明说，别让用户干等：多半是 Key 没 Live
+    // 权限，或移动网络把服务器回包拦了。
+    setupTimer = setTimeout(() => {
+      if (!setupOk) {
+        setStatus("服务器 10 秒未确认 setup：请点「检查」验 Key，或换 WiFi 再试");
+      }
+    }, 10000);
     try {
       await startMic();
     } catch (err) {
@@ -399,6 +406,7 @@ function connectWs(key) {
     recvMsgs++;
     if (msg.setupComplete) {
       setupOk = true;
+      if (setupTimer) { clearTimeout(setupTimer); setupTimer = null; }
       updateDiag();
       setStatus(mode === "translate" ? "传译中 · 请说话" : "通话中 · 请说话");
       return;
@@ -471,7 +479,7 @@ async function startMic() {
   processor.connect(mute);
   mute.connect(audioCtx.destination);
   processor.onaudioprocess = (e) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !setupOk) return;
     sentChunks++;
     if (sentChunks % 20 === 0) updateDiag();
     const pcm = floatToPcm16(downsampleTo16k(e.inputBuffer.getChannelData(0)));
@@ -511,6 +519,7 @@ function stopMic() {
 }
 
 function stopCall() {
+  if (setupTimer) { clearTimeout(setupTimer); setupTimer = null; }
   if (ws) {
     ws.close();
     ws = null;
