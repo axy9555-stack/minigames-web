@@ -178,6 +178,15 @@ function setMode(next) {
 els.tabChat.addEventListener("click", () => setMode("chat"));
 els.tabTranslate.addEventListener("click", () => setMode("translate"));
 
+/* 通话中切换目标语言：翻译语种是在建会话时锁定的，改了就自动断开重连。 */
+els.targetLang.addEventListener("change", () => {
+  if (!ws || mode !== "translate") return;
+  const name = els.targetLang.options[els.targetLang.selectedIndex].text;
+  stopCall();
+  setStatus("正在切换到" + name + "传译…");
+  setTimeout(startCall, 300);
+});
+
 /* ---------- transcript ---------- */
 function addBubble(role, text) {
   if (!text) return;
@@ -529,6 +538,10 @@ function stopMic() {
 function stopCall() {
   if (setupTimer) { clearTimeout(setupTimer); setupTimer = null; }
   if (ws) {
+    // 先拆掉旧连接的回调，避免它稍后触发关闭事件、误停新通话。
+    ws.onclose = null;
+    ws.onerror = null;
+    ws.onmessage = null;
     ws.close();
     ws = null;
   }
