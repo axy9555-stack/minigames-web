@@ -202,7 +202,7 @@ function setStatus(text) {
 }
 
 /* ---------- 诊断 ---------- */
-let sentChunks = 0, recvMsgs = 0, recvAudio = 0, setupOk = false, micLevel = 0, setupTimer = null;
+let sentChunks = 0, recvMsgs = 0, recvAudio = 0, setupOk = false, micLevel = 0, setupTimer = null, playedChunks = 0;
 function updateDiag() {
   if (!els.diag) return;
   els.diag.textContent =
@@ -211,6 +211,8 @@ function updateDiag() {
     " · 已发音频包 " + sentChunks +
     " · 收到消息 " + recvMsgs +
     " · 收到 AI 音频 " + recvAudio +
+    " · 播放 " + (playCtx ? playCtx.state : "无") +
+    " · 已播放 " + playedChunks +
     " · 麦克风音量 " + micLevel;
 }
 
@@ -275,6 +277,7 @@ function drainQueue() {
   src.connect(playCtx.destination);
   const when = Math.max(nextPlayTime, playCtx.currentTime);
   src.start(when);
+  playedChunks++;
   nextPlayTime = when + buf.duration;
   src.onended = drainQueue;
 }
@@ -367,7 +370,7 @@ function startCall() {
   // 会让它一直处于 suspended，AI 的语音到了也放不出声。
   if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
   if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
-  sentChunks = 0; recvMsgs = 0; recvAudio = 0; setupOk = false; micLevel = 0;
+  sentChunks = 0; recvMsgs = 0; recvAudio = 0; setupOk = false; micLevel = 0; playedChunks = 0;
   updateDiag();
   els.callBtn.disabled = true;
   setStatus("正在连接…");
@@ -482,7 +485,11 @@ async function startMic() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     throw new Error("当前浏览器不支持麦克风，请用 Chrome 打开本页");
   }
-  micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  /* 安卓 Chrome 上开回声消除会强制走通话音频通路，声音改走听筒、
+     拿在手里就听不到。关掉它，让输出留在扬声器上。 */
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+  });
   audioCtx = new AudioContext({ sampleRate: 16000 });
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
   // 恢复两个 context：手机上它们可能仍是 suspended，恢复了才有声音进出。
