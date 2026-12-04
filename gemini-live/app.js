@@ -41,6 +41,7 @@ const els = {
   personaField: $("persona-field"),
   systemInstruction: $("system-instruction"),
   callBtn: $("call-btn"),
+  testSoundBtn: $("test-sound-btn"),
   timer: $("timer"),
   callState: $("call-state"),
   wave: $("wave"),
@@ -191,6 +192,17 @@ function setStatus(text) {
 }
 
 /* ---------- audio helpers ---------- */
+/* 浏览器可能不按 16kHz 建采集 context（如给 48kHz），直接当 16kHz
+   发过去声音会变尖、VAD 也认不出；先降采样到 16kHz 再发。 */
+function downsampleTo16k(input) {
+  const rate = audioCtx ? audioCtx.sampleRate : 16000;
+  if (rate === 16000) return input;
+  const ratio = rate / 16000;
+  const len = Math.floor(input.length / ratio);
+  const out = new Float32Array(len);
+  for (let i = 0; i < len; i++) out[i] = input[Math.floor(i * ratio)];
+  return out;
+}
 function floatToPcm16(float32) {
   const out = new Int16Array(float32.length);
   for (let i = 0; i < float32.length; i++) {
@@ -322,6 +334,10 @@ function startCall() {
     els.apiKey.focus();
     return;
   }
+  // 必须在点击手势里创建并恢复播放用的 AudioContext，否则手机浏览器
+  // 会让它一直处于 suspended，AI 的语音到了也放不出声。
+  if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
+  if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
   els.callBtn.disabled = true;
   setStatus("正在连接…");
   connectWs(key);
@@ -358,13 +374,23 @@ function connectWs(key) {
     } catch {
       return;
     }
+    if (msg.setupComplete) {
+      setStatus(mode === "translate" ? "传译中 · 请说话" : "通话中 · 请说话");
+      return;
+    }
+    if (msg.error) {
+      setStatus("服务器返回错误：" + (msg.error.message || JSON.stringify(msg.error)));
+      return;
+    }
     const content = msg.serverContent;
     if (!content) return;
     if (content.modelTurn && content.modelTurn.parts) {
       for (const part of content.modelTurn.parts) {
         if (part.inlineData && part.inlineData.data) {
           if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
+          if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
           playChunk(base64ToBytes(part.inlineData.data));
+          setStatus("AI 正在说话…");
         }
       }
     }
@@ -375,6 +401,8 @@ function connectWs(key) {
       addBubble("ai", content.outputTranscription.text);
     }
     if (content.interrupted) clearPlayback();
+    if (content.turnComplete)
+      setStatus(mode === "translate" ? "传译中 · 请说话" : "通话中 · 请说话");
   };
   ws.onerror = () => setStatus("连接出错：请检查 Key 与网络后重试");
   ws.onclose = () => {
@@ -386,16 +414,23 @@ async function startMic() {
   micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   audioCtx = new AudioContext({ sampleRate: 16000 });
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
+  // 恢复两个 context：手机上它们可能仍是 suspended，恢复了才有声音进出。
+  await audioCtx.resume().catch(() => {});
+  await playCtx.resume().catch(() => {});
   const source = audioCtx.createMediaStreamSource(micStream);
   analyser = audioCtx.createAnalyser();
   analyser.fftSize = 2048;
   source.connect(analyser);
   processor = audioCtx.createScriptProcessor(4096, 1, 1);
   source.connect(processor);
-  processor.connect(audioCtx.destination);
+  // 经过零增益节点而不是直接连 destination，避免麦克风声音从扬声器出来啸叫。
+  const mute = audioCtx.createGain();
+  mute.gain.value = 0;
+  processor.connect(mute);
+  mute.connect(audioCtx.destination);
   processor.onaudioprocess = (e) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const pcm = floatToPcm16(e.inputBuffer.getChannelData(0));
+    const pcm = floatToPcm16(downsampleTo16k(e.inputBuffer.getChannelData(0)));
     ws.send(
       JSON.stringify({
         realtimeInput: {
@@ -452,6 +487,25 @@ els.callBtn.addEventListener("click", () => {
   if (ws) stopCall();
   else startCall();
 });
+
+/* 测试声音：不打电话，先放一声提示音，确认手机能出声。 */
+if (els.testSoundBtn) {
+  els.testSoundBtn.addEventListener("click", () => {
+    if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
+    playCtx.resume().catch(() => {});
+    const dur = 0.5;
+    const buf = playCtx.createBuffer(1, playCtx.sampleRate * dur, playCtx.sampleRate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) {
+      ch[i] = Math.sin(2 * Math.PI * 880 * (i / playCtx.sampleRate)) * 0.3;
+    }
+    const src = playCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(playCtx.destination);
+    src.start();
+    setStatus("已播放测试音 · 能听到说明手机出声正常，问题在通话链路");
+  });
+}
 
 /* ---------- typed messages ----------
  * In a call: send as text through the Live session (no server).
