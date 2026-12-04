@@ -396,10 +396,18 @@ function connectWs(key) {
       if (s >= 14 * 60 + 30) setStatus("即将达到 15 分钟上限");
     }, 1000);
   };
-  ws.onmessage = (event) => {
+  // Gemini Live 发的是二进制帧：浏览器里收到的是 Blob，直接 JSON.parse
+  // 会抛错被静默丢掉——这就是之前“收到消息 0”的原因。先解成文本再解析。
+  ws.onmessage = async (event) => {
+    let text;
+    if (typeof event.data === "string") text = event.data;
+    else if (event.data instanceof Blob) text = await event.data.text();
+    else if (event.data instanceof ArrayBuffer)
+      text = new TextDecoder().decode(event.data);
+    else return;
     let msg;
     try {
-      msg = JSON.parse(event.data);
+      msg = JSON.parse(text);
     } catch {
       return;
     }
