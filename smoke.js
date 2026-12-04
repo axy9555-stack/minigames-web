@@ -168,4 +168,22 @@ for (const slug of GAMES) {
   if (r.ok) console.log('PASS ' + slug + '（加载+150 帧+一次触摸无报错，canvas 调用 ' + r.draws + ' 次）');
   else { failed++; console.log('FAIL ' + slug + ' @' + r.stage + '\n' + r.error.split('\n').slice(0, 6).join('\n')); }
 }
+
+// 静态页（非 canvas 游戏）：只查文件存在、JS 能解析、页面含关键标识。
+// gemini-live 是纯静态页，没有 bundle.js，不走上面的 runGame。
+(function checkStatic() {
+  const slug = 'gemini-live';
+  const need = ['gemini-4-live', 'gemini-4-live-translate', 'BidiGenerateContent', 'api-key'];
+  try {
+    const html = fs.readFileSync(path.join(ROOT, slug, 'index.html'), 'utf8');
+    const js = fs.readFileSync(path.join(ROOT, slug, 'app.js'), 'utf8');
+    new vm.Script(js, { filename: slug + '/app.js' });
+    const missing = need.filter((s) => !html.includes(s) && !js.includes(s));
+    if (missing.length) throw new Error('missing markers: ' + missing.join(', '));
+    console.log('PASS ' + slug + '（静态页：文件齐全，JS 可解析，关键标识都在）');
+  } catch (e) {
+    failed++;
+    console.log('FAIL ' + slug + ' @static\n' + String(e && e.stack || e).split('\n').slice(0, 6).join('\n'));
+  }
+})();
 process.exit(failed ? 1 : 0);

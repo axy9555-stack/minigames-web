@@ -17,6 +17,9 @@ const GAMES = [
   { slug: 'meowdoku', name: '猫咪数独', desc: '标准 9×9 数独，三档难度', src: 'meowdoku-minigame' },
   { slug: 'rotate-rings', name: '旋转圆环', desc: '转一格，让每条辐条同色', src: 'rotate-rings-minigame' },
   { slug: 'dream-garden', name: '梦幻花园', desc: '种花、浇水、收花卖钱，经营你的花园', src: 'dream-garden-minigame' },
+  // static: 不走 canvas 打包，目录里已有现成静态页（index.html/app.js/style.css），
+  // 只在合集首页挂一张卡片。build.js 运行时跳过它，不覆盖它的文件。
+  { slug: 'gemini-live', name: 'Gemini 4 Live 语音聊天', desc: '实时语音对话 + 同声传译，填自己的 Key 就能聊', static: true },
   { slug: 'block-blast', name: '积木爆破', desc: '把积木拖到棋盘上，填满整行整列消除', src: 'block-blast-minigame', dom: true },
 ];
 
@@ -108,6 +111,10 @@ fs.mkdirSync(OUT, { recursive: true });
 for (const g of GAMES) {
   const dir = path.join(OUT, g.slug);
   fs.mkdirSync(dir, { recursive: true });
+  if (g.static) {
+    console.log(g.slug + ': static page, skip bundling');
+    continue;
+  }
   if (g.dom) {
     const ref = fs.readFileSync(path.join(SRC, g.src, 'web-version-reference.html'), 'utf8');
     fs.writeFileSync(path.join(dir, 'index.html'), ref);
