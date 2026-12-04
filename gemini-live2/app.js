@@ -403,6 +403,10 @@ function connectWs(key) {
         ":" +
         String(s % 60).padStart(2, "0");
       if (s >= 14 * 60 + 30) setStatus("即将达到 15 分钟上限");
+      // 手机息屏/切后台后音频通道会被挂起，麦克风就停了、模型再也不回话。
+      // 每秒检查一次并唤醒。
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+      if (playCtx && playCtx.state === "suspended") playCtx.resume().catch(() => {});
     }, 1000);
   };
   // Gemini Live 发的是二进制帧：浏览器里收到的是 Blob，直接 JSON.parse
@@ -560,6 +564,13 @@ function stopCall() {
 els.callBtn.addEventListener("click", () => {
   if (ws) stopCall();
   else startCall();
+});
+
+/* 从后台切回页面时，把挂起的音频通道唤醒。 */
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !ws) return;
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  if (playCtx && playCtx.state === "suspended") playCtx.resume().catch(() => {});
 });
 
 /* 测试声音：不打电话，先放一声提示音，确认手机能出声。 */
