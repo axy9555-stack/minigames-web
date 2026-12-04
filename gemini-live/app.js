@@ -42,6 +42,7 @@ const els = {
   systemInstruction: $("system-instruction"),
   callBtn: $("call-btn"),
   testSoundBtn: $("test-sound-btn"),
+  diag: $("diag"),
   timer: $("timer"),
   callState: $("call-state"),
   wave: $("wave"),
@@ -191,6 +192,19 @@ function setStatus(text) {
   els.callState.textContent = text;
 }
 
+/* ---------- 诊断 ---------- */
+let sentChunks = 0, recvMsgs = 0, recvAudio = 0, setupOk = false, micLevel = 0;
+function updateDiag() {
+  if (!els.diag) return;
+  els.diag.textContent =
+    "诊断：WS " + (ws ? ws.readyState : "无") +
+    " · setup " + (setupOk ? "已确认" : "未确认") +
+    " · 已发音频包 " + sentChunks +
+    " · 收到消息 " + recvMsgs +
+    " · 收到 AI 音频 " + recvAudio +
+    " · 麦克风音量 " + micLevel;
+}
+
 /* ---------- audio helpers ---------- */
 /* 浏览器可能不按 16kHz 建采集 context（如给 48kHz），直接当 16kHz
    发过去声音会变尖、VAD 也认不出；先降采样到 16kHz 再发。 */
@@ -276,6 +290,12 @@ function drawWave() {
   }
   const data = new Uint8Array(analyser.frequencyBinCount);
   analyser.getByteTimeDomainData(data);
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) {
+    const v = (data[i] - 128) / 128;
+    sum += v * v;
+  }
+  micLevel = Math.round(Math.sqrt(sum / data.length) * 100);
   ctx.strokeStyle = "#1a73e8";
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -338,6 +358,8 @@ function startCall() {
   // 会让它一直处于 suspended，AI 的语音到了也放不出声。
   if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
   if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
+  sentChunks = 0; recvMsgs = 0; recvAudio = 0; setupOk = false; micLevel = 0;
+  updateDiag();
   els.callBtn.disabled = true;
   setStatus("正在连接…");
   connectWs(key);
@@ -374,19 +396,27 @@ function connectWs(key) {
     } catch {
       return;
     }
+    recvMsgs++;
     if (msg.setupComplete) {
+      setupOk = true;
+      updateDiag();
       setStatus(mode === "translate" ? "传译中 · 请说话" : "通话中 · 请说话");
       return;
     }
     if (msg.error) {
+      updateDiag();
       setStatus("服务器返回错误：" + (msg.error.message || JSON.stringify(msg.error)));
       return;
     }
     const content = msg.serverContent;
-    if (!content) return;
+    if (!content) {
+      updateDiag();
+      return;
+    }
     if (content.modelTurn && content.modelTurn.parts) {
       for (const part of content.modelTurn.parts) {
         if (part.inlineData && part.inlineData.data) {
+          recvAudio++;
           if (!playCtx) playCtx = new AudioContext({ sampleRate: 24000 });
           if (playCtx.state === "suspended") playCtx.resume().catch(() => {});
           playChunk(base64ToBytes(part.inlineData.data));
@@ -403,14 +433,26 @@ function connectWs(key) {
     if (content.interrupted) clearPlayback();
     if (content.turnComplete)
       setStatus(mode === "translate" ? "传译中 · 请说话" : "通话中 · 请说话");
+    updateDiag();
   };
-  ws.onerror = () => setStatus("连接出错：请检查 Key 与网络后重试");
-  ws.onclose = () => {
-    if (els.callBtn.textContent === "结束通话") stopCall();
+  ws.onerror = () => {
+    setStatus("连接出错：请检查 Key 与网络后重试");
+    updateDiag();
+  };
+  ws.onclose = (event) => {
+    if (els.callBtn.textContent === "结束通话") {
+      stopCall();
+      setStatus(
+        "连接已关闭" + (event && event.code ? "（" + event.code + "）" : "") + "，请重试"
+      );
+    }
   };
 }
 
 async function startMic() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error("当前浏览器不支持麦克风，请用 Chrome 打开本页");
+  }
   micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   audioCtx = new AudioContext({ sampleRate: 16000 });
   playCtx = playCtx || new AudioContext({ sampleRate: 24000 });
@@ -430,6 +472,8 @@ async function startMic() {
   mute.connect(audioCtx.destination);
   processor.onaudioprocess = (e) => {
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    sentChunks++;
+    if (sentChunks % 20 === 0) updateDiag();
     const pcm = floatToPcm16(downsampleTo16k(e.inputBuffer.getChannelData(0)));
     ws.send(
       JSON.stringify({
